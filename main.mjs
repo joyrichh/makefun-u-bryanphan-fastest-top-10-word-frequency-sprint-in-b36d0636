@@ -18,8 +18,15 @@ export function top10(buf) {
   const n = buf.length;
   if (n === 0) return '';
 
-  // Hash table, power-of-two capacity, linear probing, grow x2 at 0.7 load.
-  let cap = n > 1048576 ? 131072 : n > 65536 ? 16384 : 1024;
+  // Hash table, power-of-two capacity, linear probing, grow at 0.7 load.
+  // Initial capacity ~n/12 (rounded up, clamped [1024, 262144]): large
+  // enough that high-distinct inputs in the 0.76-3.95MB test range need
+  // at most one rehash, small enough that zeroing the five typed arrays
+  // does not hurt low-distinct inputs (blind n/4 presizing measured
+  // +32% on vocab-10k/3.95MB; n/12 measured +4% there, ~0% on
+  // 7-word/1.4MB and 30k-distinct prose/1.5MB, -40% on 88k-distinct/0.79MB).
+  let cap = Math.min(262144, Math.max(1024, (n / 12) | 0));
+  cap = 1 << (32 - Math.clz32(cap - 1)); // round up to a power of two
   let mask = cap - 1;
   let growAt = (cap * 7) / 10 | 0;
   let hashes = new Int32Array(cap);
@@ -53,8 +60,14 @@ export function top10(buf) {
       const cnt = counts[idx];
       if (cnt === 0) {
         if (distinct >= growAt) {
-          // Grow: rehash occupied slots into a table twice the size.
-          const ncap = cap << 1;
+          // Grow: rehash occupied slots into a bigger table. Size it by
+          // extrapolating the distinct-word density seen so far to the
+          // whole input (target <=0.7 final load), at least x2 and at
+          // most x4: a blind x4 overshoots when distinct lands just past
+          // growAt, a blind x2 rehashes repeatedly on dense inputs.
+          const target = (distinct * n / i) * 10 / 7;
+          let ncap = cap << 1;
+          while (ncap < target && ncap < (cap << 2)) ncap <<= 1;
           const nmask = ncap - 1;
           const nhashes = new Int32Array(ncap);
           const noffsets = new Uint32Array(ncap);
@@ -164,4 +177,7 @@ function main() {
 }
 
 const entryName = process.argv[1] ? process.argv[1].split(/[\\/]/).pop() : '';
-if (entryName === 'main.mjs') main();
+// Kit runs `node main.ts` (a shim importing this file), so argv[1] is
+// main.ts there; accept both names. Importing top10 from a test/bench
+// harness (argv[1] is that harness) must not run main().
+if (entryName === 'main.mjs' || entryName === 'main.ts') main();
